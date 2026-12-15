@@ -878,6 +878,83 @@ do
 		end
 	end
 
+	-- If we have a saved key but authed failed (server hiccup), auto-retry with countdown UI
+	if not authed and savedKey and savedKey ~= "" then
+		local done = false
+		local kg = New("ScreenGui", {
+			Name = "ProjectApexKey",
+			ResetOnSpawn = false,
+			IgnoreGuiInset = true,
+			DisplayOrder = 999,
+			ZIndexBehavior = Enum.ZIndexBehavior.Global,
+			Parent = GetParentGui(),
+		})
+		New("Frame", { Size=UDim2.fromScale(1,1), BackgroundColor3=Color3.new(0,0,0), BackgroundTransparency=0.45, BorderSizePixel=0, ZIndex=1, Parent=kg })
+		local win = New("Frame", {
+			AnchorPoint=Vector2.new(0.5,0.5), Position=UDim2.fromScale(0.5,0.5),
+			Size=UDim2.fromOffset(sc(320),sc(100)),
+			BackgroundColor3=T.Bg, BorderSizePixel=0, ZIndex=2, Parent=kg,
+		})
+		Corner(sc(4), win)
+		New("UIStroke", { Color=T.Border, Thickness=1, ApplyStrokeMode=Enum.ApplyStrokeMode.Border, Parent=win })
+		New("TextLabel", {
+			Text="Project Apex  |  Key Validation",
+			BackgroundTransparency=1, Font=MonoBold, TextSize=sc(12), TextColor3=T.Neon,
+			TextXAlignment=Enum.TextXAlignment.Left,
+			Position=UDim2.fromOffset(sc(12),sc(10)), Size=UDim2.new(1,-sc(24),0,sc(20)),
+			ZIndex=3, Parent=win,
+		})
+		New("Frame", { Size=UDim2.new(1,-sc(24),0,1), Position=UDim2.fromOffset(sc(12),sc(33)), BackgroundColor3=T.Border, BorderSizePixel=0, ZIndex=3, Parent=win })
+		local statusLbl = New("TextLabel", {
+			Text="Saved key found. Signing in...",
+			BackgroundTransparency=1, Font=Mono, TextSize=sc(10), TextColor3=T.Dim,
+			TextXAlignment=Enum.TextXAlignment.Left,
+			Position=UDim2.fromOffset(sc(12),sc(42)), Size=UDim2.new(1,-sc(24),0,sc(16)),
+			ZIndex=3, Parent=win,
+		})
+		local skipBtn = New("TextButton", {
+			Text="Enter Key Manually",
+			BackgroundColor3=T.Panel, AutoButtonColor=false, Font=Mono, TextSize=sc(10), TextColor3=T.Dim,
+			Size=UDim2.new(1,-sc(24),0,sc(26)), Position=UDim2.fromOffset(sc(12),sc(64)),
+			ZIndex=3, Parent=win,
+		})
+		Corner(sc(3), skipBtn)
+		New("UIStroke", { Color=T.Border, Thickness=1, ApplyStrokeMode=Enum.ApplyStrokeMode.Border, Parent=skipBtn })
+
+		local skipped = false
+		skipBtn.Activated:Connect(function() skipped = true end)
+
+		-- 3-second countdown then auto-verify
+		for i = 3, 1, -1 do
+			if skipped then break end
+			statusLbl.Text = "Saved key found. Signing in... (" .. i .. ")"
+			task.wait(1)
+		end
+
+		if not skipped then
+			statusLbl.Text = "Validating key..."
+			statusLbl.TextColor3 = T.Dim
+			local ok, _, info = validateKey(savedKey)
+			if ok and info then
+				ActiveKeyInfo = info
+				statusLbl.Text = "Authenticated (" .. tostring(info.tierLabel) .. ")"
+				statusLbl.TextColor3 = T.Success
+				task.wait(0.3)
+				kg:Destroy()
+				authed = true
+				done = true
+			else
+				statusLbl.Text = "Auto-sign-in failed. Enter key manually."
+				statusLbl.TextColor3 = T.Error
+				skipped = true  -- fall through to manual UI
+			end
+		end
+
+		if not done then
+			kg:Destroy()
+		end
+	end
+
 	if not authed then
 		local done = false
 		local kg = New("ScreenGui", {
@@ -1000,7 +1077,7 @@ do
 			TextSize = sc(11),
 			PlaceholderText = "APEX-XXXXXX-XXXXXX-XX",
 			PlaceholderColor3 = T.Dim,
-			Text = savedKey or "",
+			Text = (savedKey and savedKey ~= "") and savedKey or "",
 			TextColor3 = T.Text,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			Size = UDim2.new(1, -sc(24), 0, sc(34)),
@@ -3065,6 +3142,27 @@ end
 
 print("[Project Apex] UI Framework Loaded (" .. CurrentMaterialTheme .. " Theme).")
 
+-- Throttled NPC cache (hoisted so both ESP and Silent Aim can use it)
+local _npcCache = {}
+local _npcCacheTick = 0
+local function getNpcCache()
+	local now = os.clock()
+	if now - _npcCacheTick < 0.5 then return _npcCache end
+	_npcCacheTick = now
+	_npcCache = {}
+	local aiZones = workspace:FindFirstChild("AiZones")
+	if aiZones then
+		for _, zone in ipairs(aiZones:GetChildren()) do
+			for _, model in ipairs(zone:GetChildren()) do
+				if model:IsA("Model") and model:FindFirstChild("HumanoidRootPart") then
+					_npcCache[#_npcCache + 1] = model
+				end
+			end
+		end
+	end
+	return _npcCache
+end
+
 -- ══════════════════════════════════════════════════════════
 -- 7. ESP ENGINE (Players + NPCs)
 -- ══════════════════════════════════════════════════════════
@@ -3110,7 +3208,20 @@ do
 		return cx - w * 0.5, y1, cx + w * 0.5, y1 + h
 	end
 
-	local function getWeapon(char)
+	-- Read equipped weapon from game's RS path, fall back to Tool scan
+	local function getWeapon(char, player)
+		if player then
+			local rsP = ReplicatedStorage
+				and ReplicatedStorage:FindFirstChild("Players")
+				and ReplicatedStorage.Players:FindFirstChild(player.Name)
+			if rsP then
+				local gv = rsP:FindFirstChild("Status") and rsP.Status:FindFirstChild("GameplayVariables")
+				if gv then
+					local et = gv:FindFirstChild("EquippedTool")
+					if et and et.Value then return et.Value.Name end
+				end
+			end
+		end
 		for _, v in ipairs(char:GetChildren()) do
 			if v:IsA("Tool") then return v.Name end
 		end
@@ -3177,7 +3288,7 @@ do
 		d.tracer.Visible=true
 	end
 
-	local function drawTarget(d, cam, vp, char, root, head, label, myRoot, key, isNpc)
+	local function drawTarget(d, cam, vp, char, root, head, label, myRoot, key, isNpc, player)
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		if not hum or hum.Health <= 0 then hideEntry(d); return end
 
@@ -3210,8 +3321,8 @@ do
 
 		-- Weapon
 		if Flags.esp_name then
-			local weapName = getWeapon(char)
-			d.weapLbl.Text="["..(weapName).."]"; d.weapLbl.TextSize=11
+			local weapName = getWeapon(char, player)
+			d.weapLbl.Text="["..weapName.."]"; d.weapLbl.TextSize=11
 			d.weapLbl.Size=UDim2.fromOffset(labelW,lineH)
 			d.weapLbl.Position=UDim2.fromOffset(cx-labelW*0.5, y1-lineH*2-4)
 			d.weapLbl.TextXAlignment=Enum.TextXAlignment.Center; d.weapLbl.Visible=true
@@ -3274,7 +3385,7 @@ do
 		local myClanId = Flags.tc_enabled and LocalPlayer:GetAttribute("ClanId")
 
 		-- Players
-		if Flags.esp_players ~= false then
+		if Flags.esp_players == true then
 			for _, p in ipairs(Players:GetPlayers()) do
 				if p == LocalPlayer then continue end
 				if myClanId ~= nil and p:GetAttribute("ClanId") == myClanId then
@@ -3286,46 +3397,38 @@ do
 				local root = char and char:FindFirstChild("HumanoidRootPart")
 				if not char or not root then hideEntry(d); continue end
 				local head = char:FindFirstChild("Head")
-				drawTarget(d, cam, vp, char, root, head, p.DisplayName, myRoot, p, false)
+				drawTarget(d, cam, vp, char, root, head, p.DisplayName, myRoot, p, false, p)
 			end
 		end
 
 		-- NPCs
-		if Flags.esp_npcs ~= false then
-			local aiZones = workspace:FindFirstChild("AiZones")
-			if aiZones then
-				for _, zone in ipairs(aiZones:GetChildren()) do
-					for _, model in ipairs(zone:GetChildren()) do
-						if not model:IsA("Model") then continue end
-						local root = model:FindFirstChild("HumanoidRootPart")
-						if not root then continue end
-						local key = npcKey(model)
-						if not _espData[key] then _espData[key] = makeESPEntry() end
-						local d = _espData[key]
-						local head = model:FindFirstChild("Head")
-						drawTarget(d, cam, vp, model, root, head, model.Name, myRoot, key, true)
-					end
+		if Flags.esp_npcs == true then
+			local liveKeys = {}
+			for _, model in ipairs(getNpcCache()) do
+				local root = model:FindFirstChild("HumanoidRootPart")
+				if not root then continue end
+				local key = npcKey(model)
+				liveKeys[key] = true
+				if not _espData[key] then _espData[key] = makeESPEntry() end
+				local head = model:FindFirstChild("Head")
+				drawTarget(_espData[key], cam, vp, model, root, head, model.Name, myRoot, key, true, nil)
+			end
+			-- Cleanup stale NPC entries using the live set (no AiZones re-traversal)
+			for key in pairs(_espData) do
+				if type(key) == "string" and not liveKeys[key] then
+					removeEntry(key)
 				end
+			end
+		else
+			for key in pairs(_espData) do
+				if type(key) == "string" then hideEntry(_espData[key]) end
 			end
 		end
 
-		-- Cleanup stale entries (players left, NPC models removed)
-		for key, _ in pairs(_espData) do
+		-- Cleanup stale player entries
+		for key in pairs(_espData) do
 			if typeof(key) == "Instance" and not key.Parent then
 				removeEntry(key)
-			elseif type(key) == "string" then
-				-- NPC string key: find the model and check if it still exists in AiZones
-				local aiZones = workspace:FindFirstChild("AiZones")
-				local found = false
-				if aiZones then
-					for _, zone in ipairs(aiZones:GetChildren()) do
-						for _, model in ipairs(zone:GetChildren()) do
-							if npcKey(model) == key then found = true; break end
-						end
-						if found then break end
-					end
-				end
-				if not found then removeEntry(key) end
 			end
 		end
 	end))
@@ -3336,8 +3439,189 @@ do
 end
 
 -- ══════════════════════════════════════════════════════════
--- 8. CROSSHAIR
+-- 8. SILENT AIM + AIMBOT
 -- ══════════════════════════════════════════════════════════
+do
+	local _saFovGui = New("ScreenGui", {
+		Name = "ProjectApexSA",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		Parent = GetParentGui(),
+	})
+	local _fovCircle = New("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Visible = false,
+		Parent = _saFovGui,
+	})
+	Corner(500, _fovCircle)
+	New("UIStroke", { Color = Color3.fromRGB(255, 255, 255), Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = _fovCircle })
+
+	local _saParams = RaycastParams.new()
+	_saParams.FilterType = Enum.RaycastFilterType.Exclude
+
+	local function getTargets()
+		local targets = {}
+		if Flags.sa_players == true then
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p == LocalPlayer then continue end
+				local char = p.Character
+				local root = char and char:FindFirstChild("HumanoidRootPart")
+				local hum  = char and char:FindFirstChildOfClass("Humanoid")
+				if root and hum and hum.Health > 0 then
+					targets[#targets+1] = { char=char, root=root, player=p }
+				end
+			end
+		end
+		if Flags.sa_npcs == true then
+			for _, model in ipairs(getNpcCache()) do
+				local root = model:FindFirstChild("HumanoidRootPart")
+				local hum  = model:FindFirstChildOfClass("Humanoid")
+				if root and hum and hum.Health > 0 then
+					targets[#targets+1] = { char=model, root=root, player=nil }
+				end
+			end
+		end
+		return targets
+	end
+
+	local function wallCheck(char, part)
+		local cam = workspace.CurrentCamera
+		if not cam then return false end
+		_saParams.FilterDescendantsInstances = { LocalPlayer.Character, char }
+		local hit = workspace:Raycast(cam.CFrame.Position, part.Position - cam.CFrame.Position, _saParams)
+		return hit == nil
+	end
+
+	local function getBestTarget(fov)
+		local cam = workspace.CurrentCamera
+		if not cam then return nil, nil end
+		local vp = cam.ViewportSize
+		local cx, cy = vp.X * 0.5, vp.Y * 0.5
+		local best, bestDist, bestPart = nil, fov + 1, nil
+		for _, t in ipairs(getTargets()) do
+			local partName = Flags.sa_hitpart or "Head"
+			local part = t.char:FindFirstChild(partName) or t.root
+			local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+			if not onScreen or sp.Z <= 0 then continue end
+			local dx, dy = sp.X - cx, sp.Y - cy
+			local dist = math.sqrt(dx*dx + dy*dy)
+			if dist < bestDist then
+				if not Flags.sa_wallcheck or wallCheck(t.char, part) then
+					best = t
+					bestDist = dist
+					bestPart = part
+				end
+			end
+		end
+		return best, bestPart
+	end
+
+	-- Silent Aim: hook ServerProjectile:FireServer to redirect bullet direction
+	local _saLastTarget = nil
+	local _saLastPart   = nil
+
+	-- Hook the shoot remote so every FireServer call gets its direction replaced
+	local _saHooked = false
+	local function hookSilentAim()
+		if _saHooked then return end
+		if type(hookfunction) ~= "function" then return end
+		local remote = ReplicatedStorage
+			and ReplicatedStorage:FindFirstChild("Remotes")
+			and ReplicatedStorage.Remotes:FindFirstChild("ServerProjectile")
+		if not remote then return end
+		local origFireServer = remote.FireServer
+		pcall(function()
+			hookfunction(origFireServer, function(self, direction, ...)
+				if Flags.sa_enabled == true and _saLastPart then
+					local cam = workspace.CurrentCamera
+					local targetPos = _saLastPart.Position
+					if Flags.sa_prediction then
+						local vel = _saLastPart.AssemblyLinearVelocity
+						local dist = cam and (targetPos - cam.CFrame.Position).Magnitude or 0
+						targetPos = targetPos + vel * (dist / 500)
+					end
+					local origin = cam and cam.CFrame.Position or Vector3.new()
+					direction = (targetPos - origin).Unit
+				end
+				return origFireServer(self, direction, ...)
+			end)
+		end)
+		_saHooked = true
+	end
+	hookSilentAim()
+
+	trackConnection(RunService.RenderStepped:Connect(function()
+		if _unloaded then return end
+
+		-- FOV circle
+		local saOn = Flags.sa_enabled == true
+		local fov = Flags.sa_fov or 600
+		if Flags.sa_drawfov and saOn then
+			local cam = workspace.CurrentCamera
+			if cam then
+				local vp = cam.ViewportSize
+				_fovCircle.Position = UDim2.fromOffset(vp.X*0.5, vp.Y*0.5)
+				_fovCircle.Size = UDim2.fromOffset(fov*2, fov*2)
+				_fovCircle.Visible = true
+			end
+		else
+			_fovCircle.Visible = false
+		end
+
+		if not saOn then _saLastTarget = nil; _saLastPart = nil; return end
+
+		-- Keep best target updated every frame so hook always has fresh data
+		local target, part = getBestTarget(fov)
+		_saLastTarget = target
+		_saLastPart   = part
+	end))
+
+	-- Aimbot: smooth camera lock
+	local _abLastTarget = nil
+	local _abLastPart   = nil
+
+	trackConnection(RunService.RenderStepped:Connect(function()
+		if _unloaded then return end
+		if not (Flags.ab_enabled == true) then _abLastTarget = nil; return end
+
+		local cam = workspace.CurrentCamera
+		if not cam then return end
+		local fov = Flags.ab_fov or 150
+		local vp = cam.ViewportSize
+		local cx, cy = vp.X * 0.5, vp.Y * 0.5
+
+		-- Find best target within aimbot FOV
+		local best, bestDist, bestPart = nil, fov + 1, nil
+		for _, t in ipairs(getTargets()) do
+			local partName = Flags.ab_hitpart or "Head"
+			local part = t.char:FindFirstChild(partName) or t.root
+			local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+			if not onScreen or sp.Z <= 0 then continue end
+			local dx, dy = sp.X - cx, sp.Y - cy
+			local dist = math.sqrt(dx*dx + dy*dy)
+			if dist < bestDist then
+				if not Flags.ab_wallcheck or wallCheck(t.char, part) then
+					best = t; bestDist = dist; bestPart = part
+				end
+			end
+		end
+
+		if not best then _abLastTarget = nil; return end
+		_abLastTarget = best
+		_abLastPart   = bestPart
+
+		-- Smooth lock: lerp camera toward target
+		local targetPos = bestPart.Position
+		pcall(function()
+			local newCF = CFrame.lookAt(cam.CFrame.Position, targetPos)
+			cam.CFrame = cam.CFrame:Lerp(newCF, 0.25)
+		end)
+	end))
+end
+
 do
 	local chGui = New("ScreenGui", {
 		Name = "ProjectApexCH",
