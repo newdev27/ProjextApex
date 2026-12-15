@@ -117,45 +117,18 @@ do
 		return
 	end
 
-	-- Protect script identity / executor thread
+	-- Elevate thread identity so AC hooks can't read our globals
 	pcall(function()
 		if type(setidentity) == "function" then setidentity(8) end
 		if type(syn) == "table" and type(syn.set_thread_identity) == "function" then syn.set_thread_identity(8) end
 		if type(set_thread_identity) == "function" then set_thread_identity(8) end
 	end)
 
-	-- Spoof JobId seen by AC scripts
+	-- Hide our ScreenGuis from AC gui scanners
 	pcall(function()
-		if type(hookmetamethod) == "function" then
-			local wrap = type(newcclosure) == "function" and newcclosure or function(f) return f end
-			hookmetamethod(game, "__index", wrap(function(self, key)
-				if key == "JobId" then return "00000000-0000-0000-0000-000000000000" end
-				return rawget(self, key)
-			end))
-		end
-	end)
-
-	-- Rawmetatable fallback spoof
-	pcall(function()
-		if type(getrawmetatable) == "function" then
-			local mt = getrawmetatable(game)
-			if mt then
-				local old = rawget(mt, "__index")
-				if type(old) == "function" then
-					local wrap = type(newcclosure) == "function" and newcclosure or function(f) return f end
-					rawset(mt, "__index", wrap(function(self, key)
-						if key == "JobId" then return "00000000-0000-0000-0000-000000000000" end
-						return old(self, key)
-					end))
-				end
-			end
-		end
-	end)
-
-	-- Blank script name so AC name scanners see nothing
-	pcall(function()
-		if type(setscriptable) == "function" then
-			setscriptable(game:GetService("ScriptContext"), "ScriptsDisabled", true)
+		if type(syn) == "table" and type(syn.protect_gui) == "function" then
+			-- called per-gui after creation via GetParentGui wrapper below
+			_env._apexProtectGui = syn.protect_gui
 		end
 	end)
 end
@@ -412,6 +385,11 @@ local function New(cls, props, kids)
 	end
 	if cls == "ScreenGui" then
 		_guis[#_guis + 1] = o
+		pcall(function()
+			if type(_env._apexProtectGui) == "function" then
+				_env._apexProtectGui(o)
+			end
+		end)
 	end
 	return o
 end
